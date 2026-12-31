@@ -26,6 +26,7 @@ struct Inbound: Codable {
         case listen
         case port
         case settings
+        case sniffing
     }
     
     init(){}
@@ -35,7 +36,10 @@ struct Inbound: Codable {
         self.listen = try container.decode(String.self, forKey: .listen)
         self.port = try container.decode(Int.self, forKey: .port)
         self.protocol = try container.decode(String.self, forKey: .`protocol`)
+        sniffing = try container.decodeIfPresent(SniffingSettings.self, forKey: .sniffing)
         switch self.protocol {
+        case "http":
+            self.settings = .http(try container.decode(InboundHTTPSettings.self, forKey: .settings))
         case "socks":
             let socksSetting = try container.decode(InboundSocksSettings.self, forKey: .settings)
             self.settings = .socks(socksSetting)
@@ -63,6 +67,7 @@ struct Inbound: Codable {
         try container.encode(self.listen, forKey: .listen)
         try container.encode(self.port, forKey: .port)
         try container.encode(self.protocol, forKey: .`protocol`)
+        try container.encodeIfPresent(sniffing, forKey: .sniffing)
         switch settings {
         case .socks(let settings):
             try container.encode(settings, forKey: .settings)
@@ -106,4 +111,15 @@ struct SniffingSettings: Codable {
         "dlg.io.mi.com"
     ]
     var routeOnly: Bool = false
+
+    private enum CodingKeys: String, CodingKey { case enabled, destOverride, metadataOnly, domainsExcluded, routeOnly }
+    init() {}
+    init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        enabled = try container.decodeIfPresent(Bool.self, forKey: .enabled) ?? false
+        destOverride = try container.decodeIfPresent([String].self, forKey: .destOverride) ?? []
+        metadataOnly = try container.decodeIfPresent(Bool.self, forKey: .metadataOnly) ?? false
+        domainsExcluded = try container.decodeIfPresent([String].self, forKey: .domainsExcluded) ?? []
+        routeOnly = try container.decodeIfPresent(Bool.self, forKey: .routeOnly) ?? false
+    }
 }

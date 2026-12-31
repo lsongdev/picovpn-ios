@@ -14,6 +14,8 @@ struct NetworkSettingsView: View {
     @StateObject private var editingState = EditingStateManager()
     
     @State private var rules: [NEOnDemandRule] = []
+    @State private var saving = false
+    @State private var saveError: String?
     
     var body: some View {
         List {
@@ -99,6 +101,9 @@ struct NetworkSettingsView: View {
                 }
             }
         }
+        .alert("Unable to save", isPresented: Binding(get: { saveError != nil }, set: { if !$0 { saveError = nil } })) {
+            Button("OK") { saveError = nil }
+        } message: { Text(saveError ?? "") }
         .navigationBarTitle("Network", displayMode: .inline)
         .navigationBarItems(trailing: saveButton)
         .sheet(isPresented: $editingState.showingOnDemandRule) {
@@ -118,10 +123,19 @@ struct NetworkSettingsView: View {
     }
     var saveButton: some View {
         Button("Save") {
-            appManager.tunnelManager.onDemandRules = rules
-            try? appManager.setupVPNConfiguration()
-            dismiss()
+            saving = true
+            Task { @MainActor in
+                defer { saving = false }
+                appManager.tunnelManager.onDemandRules = rules
+                do {
+                    try await appManager.setupVPNConfiguration()
+                    dismiss()
+                } catch {
+                    saveError = error.localizedDescription
+                }
+            }
         }
+        .disabled(saving || appManager.isBusy)
     }
     func ruleRow(rule: NEOnDemandRule, index: Int) -> some View {
         let action: String

@@ -7,6 +7,7 @@
 import SwiftUI
 import NetworkExtension
 
+@MainActor
 class PicoAppManager: ObservableObject {
     static var shared = PicoAppManager()
     
@@ -25,7 +26,9 @@ class PicoAppManager: ObservableObject {
     @Published var tunnelManager = NETunnelProviderManager()
     @Published var tunnelProvider: NEVPNProtocol = NETunnelProviderProtocol()
     
+    @Published private(set) var isBusy = true
     @Published var isConnected = false
+    private var stopRequested = false
     @Published var status = "Ready"
     @Published var selectedProfile: Profile?
     @Published var profiles: [Profile] = []
@@ -34,7 +37,7 @@ class PicoAppManager: ObservableObject {
     init() {
         setupObservers()
         loadProfiles()
-        loadVPNConfiguration()
+        Task { await loadVPNConfiguration() }
     }
     
     deinit {
@@ -50,103 +53,150 @@ class PicoAppManager: ObservableObject {
             queue: .main
         ) { [weak self] notification in
             guard let connection = notification.object as? NEVPNConnection else { return }
-            self?.handleVPNStatusChange(connection.status)
-        }
-    }
-    
-    private func handleVPNStatusChange(_ status: NEVPNStatus) {
-        DispatchQueue.main.async { [weak self] in
-            switch status {
-            case .connected:
-                self?.isConnected = true
-                self?.status = "Connected to \(self?.selectedProfile?.name ?? "VPN")"
-            case .disconnected:
-                 self?.isConnected = false
-                self?.status = "Disconnected"
-            case .connecting:
-                self?.status = "Connecting..."
-            case .disconnecting:
-                self?.status = "Disconnecting..."
-            case .invalid:
-                self?.status = "Invalid Configuration"
-            case .reasserting:
-                self?.status = "Reconnecting..."
-            @unknown default:
-                self?.status = "Unknown Status"
+            Task { @MainActor [weak self] in
+                guard let self, connection === self.tunnelManager.connection else { return }
+                self.handleVPNStatusChange(connection.status)
             }
         }
     }
-    
-    private func loadVPNConfiguration() {
-        NETunnelProviderManager.loadAllFromPreferences { [weak self] managers, error in
-            if let error = error {
-                self?.status = "error: \(error.localizedDescription)"
-                return
-            }
-            if let manager = managers?.first {
-                self?.tunnelManager = manager
-                if let config = manager.protocolConfiguration {
-                    self?.tunnelProvider = config
-                }
-            }
+
+    private func handleVPNStatusChange(_ state: NEVPNStatus) {
+        isConnected = state == .connected || state == .reasserting
+        switch state {
+        case .connected: status = "Connected to \(selectedProfile?.name ?? "VPN")"
+        case .disconnected: status = "Disconnected"
+        case .connecting: status = "Connecting..."
+        case .disconnecting: status = "Disconnecting..."
+        case .invalid: status = "Invalid Configuration"
+        case .reasserting: status = "Reconnecting..."
+        @unknown default: status = "Unknown Status"
         }
     }
-    
-    func setupVPNConfiguration() throws {
-        tunnelProvider.serverAddress = "picovpn"
+
+    private func loadVPNConfiguration() async {
+        defer { isBusy = false }
+        do {
+            let managers = try await NETunnelProviderManager.loadAllFromPreferences()
+            if let manager = managers.first(where: {
+                ($0.protocolConfiguration as? NETunnelProviderProtocol)?.providerBundleIdentifier == Common.tunnelName
+            }) ?? managers.first(where: {
+                $0.localizedDescription == "PicoVPN" &&
+                ($0.protocolConfiguration as? NETunnelProviderProtocol)?.providerBundleIdentifier == nil
+            }) {
+                tunnelManager = manager
+                if let config = manager.protocolConfiguration { tunnelProvider = config }
+                handleVPNStatusChange(manager.connection.status)
+            }
+        } catch {
+            status = "Configuration load failed: \(error.localizedDescription)"
+        }
+    }
+
+    func setupVPNConfiguration() async throws {
+        guard let provider = tunnelProvider as? NETunnelProviderProtocol else {
+            throw ConnectionError.invalidConfiguration
+        }
+        provider.providerBundleIdentifier = Common.tunnelName
+        provider.serverAddress = "picovpn"
         tunnelManager.isEnabled = true
         tunnelManager.localizedDescription = "PicoVPN"
-        tunnelManager.protocolConfiguration = tunnelProvider
-        tunnelManager.saveToPreferences { [weak self] error in
-            if let error = error {
-                self?.status = "error: \(error.localizedDescription)"
-                return
-            } else {
-                self?.tunnelManager.loadFromPreferences { _ in }
+        tunnelManager.protocolConfiguration = provider
+        try await tunnelManager.saveToPreferences()
+        try await tunnelManager.loadFromPreferences()
+        if let config = tunnelManager.protocolConfiguration { tunnelProvider = config }
+    }
+
+    private enum ConnectionError: LocalizedError {
+        case invalidConfiguration, stopTimeout
+        var errorDescription: String? {
+            switch self {
+            case .invalidConfiguration: return "Invalid VPN configuration"
+            case .stopTimeout: return "Previous VPN connection did not stop in time"
             }
         }
     }
-    
-    func start() {
-        guard let selectedProfile = selectedProfile else {
+
+    private var isStopped: Bool {
+        let state = tunnelManager.connection.status
+        return state == .disconnected || state == .invalid
+    }
+
+    var isTransitioning: Bool {
+        isBusy || tunnelManager.connection.status == .connecting ||
+        tunnelManager.connection.status == .disconnecting ||
+        tunnelManager.connection.status == .reasserting
+    }
+
+    private func startSelectedProfile() async throws {
+        guard let profile = selectedProfile else {
             status = "No profile selected"
             return
         }
-        if !DatasetsManager.shared.validateRequiredDatasets() {
+        guard DatasetsManager.shared.validateRequiredDatasets() else {
             status = "Missing required datasets"
             return
         }
-        if selectedProfile.config.log != nil {
-            LogManager.archiveLogs()
+        guard let entry = profile.config.findSocksProxy(),
+              (1...65535).contains(entry.port) else {
+            throw ConnectionError.invalidConfiguration
         }
-        do {
-            try setupVPNConfiguration()
-            selectedProfile.config.writeConfig()
-            guard let entry = selectedProfile.config.findSocksProxy() else {
-                status = "Invalid proxy configuration"
-                return
+        status = "Preparing..."
+        if profile.config.log != nil { LogManager.archiveLogs() }
+        try profile.config.writeConfig()
+        defaults.set(entry.port, forKey: "port")
+        try await setupVPNConfiguration()
+        guard !stopRequested, selectedProfile?.id == profile.id else { return }
+        status = "Connecting..."
+        try tunnelManager.connection.startVPNTunnel()
+    }
+
+    private func runConnectionChange(reconnect: Bool) {
+        guard !isBusy else { return }
+        isBusy = true
+        stopRequested = false
+        Task { @MainActor in
+            defer {
+                if stopRequested && !isStopped {
+                    tunnelManager.connection.stopVPNTunnel()
+                    status = "Disconnecting..."
+                }
+                stopRequested = false
+                isBusy = false
             }
-            defaults.set(entry.port, forKey: "port")
-            status = "Connecting..."
-            try tunnelManager.connection.startVPNTunnel()
-        } catch {
-            status = "Connection failed: \(error.localizedDescription)"
+            do {
+                if reconnect && !isStopped {
+                    status = "Disconnecting..."
+                    tunnelManager.connection.stopVPNTunnel()
+                    let deadline = Date().addingTimeInterval(15)
+                    while !isStopped {
+                        guard Date() < deadline else { throw ConnectionError.stopTimeout }
+                        try await Task.sleep(nanoseconds: 100_000_000)
+                    }
+                }
+                guard !stopRequested, isStopped else { return }
+                try await startSelectedProfile()
+            } catch {
+                status = "Connection failed: \(error.localizedDescription)"
+            }
         }
     }
-    
+
+    func start() { runConnectionChange(reconnect: false) }
+
     func stop() {
+        if isBusy {
+            stopRequested = true
+            return
+        }
+        guard !isStopped else { return }
         status = "Disconnecting..."
         tunnelManager.connection.stopVPNTunnel()
     }
 
     func restart() {
-        if isConnected {
-            stop()
-            sleep(1)
-            start()
-        }
+        if isConnected { runConnectionChange(reconnect: true) }
     }
-    
+
     private func loadProfiles() {
         guard let data = UserDefaults.standard.data(forKey: "profiles") else {
             print("No data found in UserDefaults")
@@ -218,6 +268,7 @@ class PicoAppManager: ObservableObject {
     }
     
     func selectProfile(_ profile: Profile) {
+        if isBusy && selectedProfile != nil { return }
         if selectedProfile?.id == profile.id {
             return
         }

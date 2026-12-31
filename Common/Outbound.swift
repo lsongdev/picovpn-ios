@@ -21,6 +21,7 @@ enum OutboundSetting {
 
 struct Outbound: Codable {
     var tag: String = ""
+    var sendThrough: String?
     var `protocol`: String = "freedom"
     var settings: OutboundSetting = .freedom(OutboundFreedomSettings())
     var streamSettings: StreamSettings = StreamSettings()
@@ -46,6 +47,7 @@ struct Outbound: Codable {
         case `protocol`
         case settings
         case streamSettings
+        case mux
     }
     
     init() {}
@@ -56,10 +58,11 @@ struct Outbound: Codable {
     
     init(from decoder: Decoder) throws {
         let container = try decoder.container(keyedBy: CodingKeys.self)
-        tag = try container.decode(String.self, forKey: .tag)
-        tag = tag.isEmpty ? try container.decode(String.self, forKey: .sendThrough) : tag
+        tag = try container.decodeIfPresent(String.self, forKey: .tag) ?? ""
+        sendThrough = try container.decodeIfPresent(String.self, forKey: .sendThrough)
         `protocol` = try container.decode(String.self, forKey: .protocol)
-        streamSettings = try container.decode(StreamSettings.self, forKey: .streamSettings)
+        streamSettings = try container.decodeIfPresent(StreamSettings.self, forKey: .streamSettings) ?? streamSettings
+        mux = try container.decodeIfPresent(MuxSettings.self, forKey: .mux)
         switch `protocol` {
         case "http":
             let httpSettings = try container.decode(OutboundHTTPSettings.self, forKey: .settings)
@@ -76,12 +79,13 @@ struct Outbound: Codable {
         case "trojan":
             let trojanSettings = try container.decode(OutboundTrojanSettings.self, forKey: .settings)
             settings = .trojan(trojanSettings)
-            streamSettings.network = "raw"
-            streamSettings.security = "tls"
+            if !container.contains(.streamSettings) { streamSettings.security = "tls" }
         case "hysteria":
             let hysteriaSettings = try container.decode(OutboundHysteriaSettings.self, forKey: .settings)
             settings = .hysteria(hysteriaSettings)
-            streamSettings.network = "hysteria"
+            if !container.contains(.streamSettings) { streamSettings.network = "hysteria" }
+        case "shadowsocks":
+            settings = .shadowsocks(try container.decode(OutboundShadowsocksSettings.self, forKey: .settings))
         case "freedom":
             let freedomSettings = try container.decode(OutboundFreedomSettings.self, forKey: .settings)
             settings = .freedom(freedomSettings)
@@ -100,6 +104,8 @@ struct Outbound: Codable {
     func encode(to encoder: Encoder) throws {
         var container = encoder.container(keyedBy: CodingKeys.self)
         try container.encode(tag, forKey: .tag)
+        try container.encodeIfPresent(sendThrough, forKey: .sendThrough)
+        try container.encodeIfPresent(mux, forKey: .mux)
         try container.encode(`protocol`, forKey: .protocol)
         try container.encode(streamSettings, forKey: .streamSettings)
         

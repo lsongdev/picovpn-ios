@@ -66,6 +66,7 @@ struct OutboundView: View {
     
     init(proxy: Outbound = Outbound(), onSave: ((Outbound) -> Void)? = nil) {
         _proxy = State(initialValue: proxy)
+        _muxSettings = State(initialValue: proxy.mux ?? MuxSettings())
         
         switch proxy.settings {
         case .socks(let settings):
@@ -272,9 +273,7 @@ struct OutboundView: View {
             default:
                 proxy.settings = OutboundSetting.freedom(OutboundFreedomSettings())
             }
-            if muxSettings.enable {
-                proxy.mux = muxSettings
-            }
+            proxy.mux = muxSettings.enable ? muxSettings : nil
             onSave?(proxy)
             dismiss()
         }

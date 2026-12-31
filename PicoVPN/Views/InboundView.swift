@@ -25,6 +25,7 @@ struct InboundView: View {
     init (inbound: Inbound = Inbound.socks, onSave: @escaping ((Inbound) -> Void)) {
         self.onSave = onSave
         _inbound = State(initialValue: inbound)
+        _sniffingSettings = State(initialValue: inbound.sniffing ?? SniffingSettings())
         switch inbound.settings {
         case .http(let settings):
             _httpSettings = State(initialValue: settings)
@@ -144,6 +145,7 @@ struct InboundView: View {
             default:
                 print("do not support")
             }
+            inbound.sniffing = sniffingSettings.enabled ? sniffingSettings : nil
             onSave(inbound)
             dismiss()
         }

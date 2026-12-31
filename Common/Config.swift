@@ -87,6 +87,7 @@ struct StreamSettings: Codable {
         case network
         case security
         case rawSettings
+        case tcpSettings
         case tlsSettings
         case wsSettings
         case httpUpgradeSettings
@@ -96,21 +97,24 @@ struct StreamSettings: Codable {
     init(){}
     init(from decoder: any Decoder) throws {
         let container = try decoder.container(keyedBy: CodingKeys.self)
-        network = try container.decode(String.self, forKey: .network)
-        security = try container.decode(String.self, forKey: .security)
-        if network == "tcp" { rawSettings =  try container.decode(RawSettings.self, forKey: .rawSettings) }
-        if network == "raw" { rawSettings =  try container.decode(RawSettings.self, forKey: .rawSettings) }
-        if network == "ws" { wsSettings = try container.decode(WebSocketSettings.self, forKey: .wsSettings) }
-        if network == "hysteria" { hysteriaSettings = try container.decode(HysteriaSettings.self, forKey: .hysteriaSettings) }
-        if security == "tls" { tlsSettings = try container.decode(TLSSettings.self, forKey: .tlsSettings) }
-        if security == "reality" { realitySettings = try container.decode(RealitySetting.self, forKey: .realitySettings) }
+        network = try container.decodeIfPresent(String.self, forKey: .network) ?? network
+        security = try container.decodeIfPresent(String.self, forKey: .security) ?? security
+        if network == "tcp" || network == "raw" {
+            rawSettings = try container.decodeIfPresent(RawSettings.self, forKey: .rawSettings)
+                ?? container.decodeIfPresent(RawSettings.self, forKey: .tcpSettings) ?? rawSettings
+        }
+        if network == "ws" { wsSettings = try container.decodeIfPresent(WebSocketSettings.self, forKey: .wsSettings) ?? wsSettings }
+        if network == "hysteria" { hysteriaSettings = try container.decodeIfPresent(HysteriaSettings.self, forKey: .hysteriaSettings) ?? hysteriaSettings }
+        if network == "httpupgrade" { httpUpgradeSettings = try container.decodeIfPresent(HTTPUpgradeSettings.self, forKey: .httpUpgradeSettings) ?? httpUpgradeSettings }
+        if security == "tls" { tlsSettings = try container.decodeIfPresent(TLSSettings.self, forKey: .tlsSettings) ?? tlsSettings }
+        if security == "reality" { realitySettings = try container.decodeIfPresent(RealitySetting.self, forKey: .realitySettings) ?? realitySettings }
     }
     
     func encode(to encoder: Encoder) throws {
         var container = encoder.container(keyedBy: CodingKeys.self)
         try container.encode(network, forKey: .network)
         try container.encode(security, forKey: .security)
-        if network == "raw" { try container.encode(rawSettings, forKey: .rawSettings) }
+        if network == "raw" || network == "tcp" { try container.encode(rawSettings, forKey: .rawSettings) }
         if network == "ws" { try container.encode(wsSettings, forKey: .wsSettings) }
         if network == "hysteria" { try container.encode(hysteriaSettings, forKey: .hysteriaSettings) }
         if network == "httpupgrade" { try container.encode(httpUpgradeSettings, forKey: .httpUpgradeSettings) }
@@ -185,6 +189,8 @@ struct TLSSettings: Codable {
         case allowInsecure
         case alpn
         case fingerprint
+        case rejectUnknownSni, minVersion, maxVersion, cipherSuites
+        case disableSystemRoot, enableSessionResumption, curvePreferences
     }
     init(){}
     init(from decoder: any Decoder) throws {
@@ -193,6 +199,13 @@ struct TLSSettings: Codable {
         self.allowInsecure = try container.decodeIfPresent(Bool.self, forKey: .allowInsecure) ?? false
         self.alpn = try container.decodeIfPresent([String].self, forKey: .alpn) ?? []
         self.fingerprint = try container.decodeIfPresent(String.self, forKey: .fingerprint) ?? ""
+        rejectUnknownSni = try container.decodeIfPresent(Bool.self, forKey: .rejectUnknownSni) ?? false
+        minVersion = try container.decodeIfPresent(String.self, forKey: .minVersion) ?? ""
+        maxVersion = try container.decodeIfPresent(String.self, forKey: .maxVersion) ?? ""
+        cipherSuites = try container.decodeIfPresent(String.self, forKey: .cipherSuites) ?? ""
+        disableSystemRoot = try container.decodeIfPresent(Bool.self, forKey: .disableSystemRoot) ?? false
+        enableSessionResumption = try container.decodeIfPresent(Bool.self, forKey: .enableSessionResumption) ?? false
+        curvePreferences = try container.decodeIfPresent([String].self, forKey: .curvePreferences) ?? []
     }
     
     func encode(to encoder: any Encoder) throws {
@@ -201,6 +214,13 @@ struct TLSSettings: Codable {
         if !serverName.isEmpty { try container.encode(serverName, forKey: .serverName) }
         if !fingerprint.isEmpty { try container.encode(fingerprint, forKey: .fingerprint) }
         if allowInsecure { try container.encode(allowInsecure, forKey: .allowInsecure) }
+        if rejectUnknownSni { try container.encode(rejectUnknownSni, forKey: .rejectUnknownSni) }
+        if !minVersion.isEmpty { try container.encode(minVersion, forKey: .minVersion) }
+        if !maxVersion.isEmpty { try container.encode(maxVersion, forKey: .maxVersion) }
+        if !cipherSuites.isEmpty { try container.encode(cipherSuites, forKey: .cipherSuites) }
+        if disableSystemRoot { try container.encode(disableSystemRoot, forKey: .disableSystemRoot) }
+        if enableSessionResumption { try container.encode(enableSessionResumption, forKey: .enableSessionResumption) }
+        if !curvePreferences.isEmpty { try container.encode(curvePreferences, forKey: .curvePreferences) }
     }
 }
 
@@ -220,13 +240,36 @@ struct HTTPUpgradeSettings: Codable {
     var path: String = ""
     var host: String = ""
     var headers: [String: String] = [:]
+
+    private enum CodingKeys: String, CodingKey { case acceptProxyProtocol, path, host, headers }
+    init() {}
+    init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        acceptProxyProtocol = try container.decodeIfPresent(Bool.self, forKey: .acceptProxyProtocol) ?? false
+        path = try container.decodeIfPresent(String.self, forKey: .path) ?? ""
+        host = try container.decodeIfPresent(String.self, forKey: .host) ?? ""
+        headers = try container.decodeIfPresent([String: String].self, forKey: .headers) ?? [:]
+    }
 }
 
-struct MuxSettings {
+struct MuxSettings: Codable {
     var enable: Bool = false
     var concurrency: Int = 8
     var xudpConcurrency: Int = 16
     var xudpProxyUDP443: String = "reject"
+
+    private enum CodingKeys: String, CodingKey {
+        case enable = "enabled"
+        case concurrency, xudpConcurrency, xudpProxyUDP443
+    }
+    init() {}
+    init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        enable = try container.decodeIfPresent(Bool.self, forKey: .enable) ?? enable
+        concurrency = try container.decodeIfPresent(Int.self, forKey: .concurrency) ?? concurrency
+        xudpConcurrency = try container.decodeIfPresent(Int.self, forKey: .xudpConcurrency) ?? xudpConcurrency
+        xudpProxyUDP443 = try container.decodeIfPresent(String.self, forKey: .xudpProxyUDP443) ?? xudpProxyUDP443
+    }
 }
 
 extension Config: FileDocument {
@@ -286,9 +329,9 @@ extension Config {
 }
 
 extension Config {
-    func writeConfig() {
-        let config = try! toJSONString()
-        try? config.write(to: Common.configPath, atomically: true, encoding: .utf8)
+    func writeConfig() throws {
+        let config = try toJSONString()
+        try config.write(to: Common.configPath, atomically: true, encoding: .utf8)
     }
     mutating func enableMetrics() {
         // print("enableMetrics")

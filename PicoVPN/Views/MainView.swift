@@ -48,6 +48,7 @@ struct MainView: View {
             List {
                 Section(header: Text("Connection")) {
                     Toggle("Connect", isOn: connectionBinding)
+                        .disabled(appManager.isTransitioning)
                     
                     HStack {
                         Text("Status")
