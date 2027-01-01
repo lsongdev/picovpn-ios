@@ -76,7 +76,10 @@ class PacketTunnelProvider: NEPacketTunnelProvider {
             guard !stopRequested else { throw TunnelError.cancelled }
             XraySetEnv("xray.location.asset", Common.datasetsPath.path)
             xrayAttempted = true
-            let result = XrayStart(Common.configPath.path)
+            // iOS limits the entire extension, not just the Go heap. Request a
+            // soft runtime budget with headroom for Swift, HEV and kernel buffers.
+            // Keep explicit user policies; otherwise expire inactive sessions after 60s.
+            let result = XrayStartWithLimits(Common.configPath.path, 32 * 1024 * 1024, 60)
             guard result == "ok" else {
                 // Do not record configuration contents or endpoint credentials.
                 recordEvent("xray-start-failed")

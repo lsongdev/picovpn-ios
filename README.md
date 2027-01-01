@@ -22,6 +22,14 @@
 - Stable connection performance
 - Low memory footprint
 
+## Packet tunnel resource budget
+
+The packet tunnel requests a 32 MiB Go soft memory budget and a 60-second
+default idle-session timeout. This leaves headroom for the forwarding layer
+and other native memory. Explicit idle policies are preserved; no periodic
+forced GC is introduced. The Go limit is not an operating-system memory cap,
+so real-device testing under concurrent TCP/UDP traffic remains necessary.
+
 ## Screenshots
 
 <table>
